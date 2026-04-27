@@ -29,10 +29,5 @@ services:
         - MSSQL_USER=${DB_USER:-onlyoffice}
         - MSSQL_PASSWORD=${DB_PWD:-onlyoffice}
     restart: always
-    volumes:
-      - mssql_data:/var/opt/mssql
     expose:
       - '1433'
-
-volumes:
-  mssql_data:
