@@ -63,7 +63,7 @@ COPY fonts/ /usr/share/fonts/truetype/
 COPY config/supervisor/ /etc/supervisor/conf.d/
 COPY config/supervisor/ds.conf.enterprise /etc/supervisor/conf.d/ds.conf
 COPY oracle/sqlplus /usr/bin/sqlplus
-COPY run-document-server.sh /app/ds/run-document-server.sh
+COPY run-document-server.sh run-document-server-libs.sh /app/ds/
 
 # Install the enterprise package; init and tear down a temporary PG cluster for schema migration.
 RUN PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VERSION:+_$PACKAGE_VERSION}_${TARGETARCH:-$(dpkg --print-architecture)}.deb" && \

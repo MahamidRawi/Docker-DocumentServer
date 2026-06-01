@@ -22,8 +22,8 @@ ENV COMPANY_NAME=$COMPANY_NAME PRODUCT_NAME=$PRODUCT_NAME PRODUCT_EDITION=$PRODU
 
 # Copy fonts, supervisor configs, and entrypoint scripts.
 COPY fonts/ /usr/share/fonts/truetype/
-COPY --exclude=ds-adminpanel.conf config/supervisor/ /etc/supervisor/conf.d/
-COPY run-document-server.sh /app/ds/run-document-server.sh
+COPY --exclude=ds-adminpanel.conf --exclude=ds.conf.enterprise config/supervisor/ /etc/supervisor/conf.d/
+COPY run-document-server.sh run-document-server-libs.sh /app/ds/
 
 # Download and install the document server package, verify msttcorefonts.
 RUN PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VERSION:+_$PACKAGE_VERSION}_${TARGETARCH:-$(dpkg --print-architecture)}.deb" && \
