@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: update-secure-rebuild-config.sh <source_tag> <release_tag> <release_number> <editions>
-# editions set by the comma: "","-ee","-de" или "-ee","-de"
+# editions set by the comma: "","-ee","-de" or "-ee","-de"
 #
 # Example: ./update-secure-rebuild-config.sh 9.4.0.81 9.4.0.1 1 '["","-ee","-de"]'
 
