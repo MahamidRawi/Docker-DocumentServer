@@ -1,0 +1,175 @@
+name: Secure rebuild
+run-name: >-
+  Secure rebuild [
+  ${{ inputs.dry_run && 'DRY-RUN' || 'PUBLISH' }}
+  ]
+
+on:
+  #schedule:
+  #  - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        description: 'Dry run (build & test, do not retag release)'
+        default: false
+
+env:
+  COMPANY_NAME: "onlyoffice"
+  PRODUCT_NAME: "documentserver"
+  REBUILD_CONFIG: ".github/secure-rebuild.json"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      build_matrix: ${{ steps.matrix.outputs.build_matrix }}
+      retag_matrix: ${{ steps.matrix.outputs.retag_matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: matrix
+        run: |
+            set -eux
+        
+            BUILD=$(jq -c '
+              {
+                include: [
+                  (.releases | to_entries[]) as $kv
+                  | $kv.value as $r
+                  | $r.editions[] as $e
+                  | ["amd64", "arm64"][] as $p
+                  | {
+                      role:        $kv.key,
+                      source_tag:  $r.source_tag,
+                      release_tag: $r.release_tag,
+                      short_tags:  ($r.short_tags | join(",")),
+                      is_latest:   (if $kv.key == "current" then "true" else "false" end),
+                      edition:     $e,
+                      platform:    $p,
+                      runner:      (if $p == "arm64" then "ubuntu-24.04-arm" else "ubuntu-latest" end)
+                    }
+                ]
+              }
+            ' "${REBUILD_CONFIG}")
+            
+            RETAG=$(jq -c '
+              {
+                include: [
+                  (.releases | to_entries[]) as $kv
+                  | $kv.value as $r
+                  | $r.editions[] as $e
+                  | {
+                      role:        $kv.key,
+                      source_tag:  $r.source_tag,
+                      release_tag: $r.release_tag,
+                      short_tags:  ($r.short_tags | join(",")),
+                      is_latest:   (if $kv.key == "current" then "true" else "false" end),
+                      edition:     $e
+                    }
+                ]
+              }
+            ' "${REBUILD_CONFIG}")
+                    
+            echo "build_matrix=${BUILD}" >> "$GITHUB_OUTPUT"
+            echo "retag_matrix=${RETAG}" >> "$GITHUB_OUTPUT"
+
+  rebuild:
+    name: "Rebuild ${{ matrix.release_tag }}${{ matrix.edition }} (${{ matrix.platform }})"
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+
+      - name: Build secure-patched image
+        id: build
+        env:
+          SOURCE_TAG: ${{ matrix.source_tag }}
+          EDITION:    ${{ matrix.edition }}
+          PLATFORM:   ${{ matrix.platform }}
+        run: |
+          set -eux
+          SOURCE_IMAGE="${COMPANY_NAME}/4testing-${PRODUCT_NAME}${EDITION}:${SOURCE_TAG}"
+          PATCHED_IMAGE="${COMPANY_NAME}/4testing-${PRODUCT_NAME}${EDITION}:${SOURCE_TAG}-secure-${PLATFORM}"
+
+          docker buildx build \
+            --platform "linux/${PLATFORM}" \
+            --build-arg SOURCE_IMAGE="${SOURCE_IMAGE}" \
+            --sbom=true \
+            --provenance=mode=max \
+            --tag "${PATCHED_IMAGE}" \
+            --file Dockerfile.secure \
+            --push \
+            .
+
+          echo "patched_image=${PATCHED_IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke tests
+        env:
+          IMAGE: ${{ steps.build.outputs.patched_image }}
+        run: |
+          set -eux
+          docker pull "${IMAGE}"
+          CID=$(docker run -d --rm "${IMAGE}")
+          trap 'docker stop "${CID}" || true' EXIT
+          for i in $(seq 1 24); do
+            if docker exec "${CID}" sh -c 'curl -fsS http://localhost/healthcheck' 2>/dev/null; then
+              echo "Healthcheck OK"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Healthcheck failed"
+          exit 1
+
+  retag:
+    name: "Retag ${{ matrix.release_tag }}${{ matrix.edition }}"
+    needs: [prepare, rebuild]
+    if: ${{ inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.retag_matrix) }}
+    steps:
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+
+      - name: Create multi-arch manifest with release tags
+        env:
+          SOURCE_TAG:  ${{ matrix.source_tag }}
+          RELEASE_TAG: ${{ matrix.release_tag }}
+          SHORT_TAGS:  ${{ matrix.short_tags }}
+          IS_LATEST:   ${{ matrix.is_latest }}
+          EDITION:     ${{ matrix.edition }}
+        run: |
+          set -eux
+          RELEASE_IMAGE="${COMPANY_NAME}/${PRODUCT_NAME}${EDITION}"
+          SRC_AMD64="${COMPANY_NAME}/4testing-${PRODUCT_NAME}${EDITION}:${SOURCE_TAG}-secure-amd64"
+          SRC_ARM64="${COMPANY_NAME}/4testing-${PRODUCT_NAME}${EDITION}:${SOURCE_TAG}-secure-arm64"
+
+          PUSH_TAGS=( -t "${RELEASE_IMAGE}:${RELEASE_TAG}" )
+          IFS=',' read -ra SHORTS <<< "${SHORT_TAGS}"
+          for t in "${SHORTS[@]}"; do
+            PUSH_TAGS+=( -t "${RELEASE_IMAGE}:${t}" )
+          done
+          if [ "${IS_LATEST}" = "true" ]; then
+            PUSH_TAGS+=( -t "${RELEASE_IMAGE}:latest" )
+          fi
+
+          docker buildx imagetools create "${PUSH_TAGS[@]}" \
+            "${SRC_AMD64}" "${SRC_ARM64}"

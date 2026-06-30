@@ -224,3 +224,127 @@ jobs:
            export PACKAGE_VERSION=$( echo ${VERSION} |  sed -E 's/(.*)\./\1-/')
            docker buildx bake --sbom=true --provenance=mode=max -f docker-bake.hcl documentserver-ucs --push
         shell: bash
+
+  update-secure-rebuild-config:
+    name: "Update secure-rebuild config"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    needs: [build]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine source_tag
+        id: src
+        env:
+          BUILD_NUMBER: ${{ github.event.inputs.release_number }}
+          VERSION:      ${{ github.event.inputs.tag }}
+        run: |
+          echo "source_tag=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute release_tag
+        id: rel
+        env:
+          VERSION:        ${{ github.event.inputs.tag }}
+          RELEASE_NUMBER: ${{ github.event.inputs.release_number }}
+        run: |
+          BASE="${VERSION%.*}"
+          echo "release_tag=${BASE}.${RELEASE_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Update JSON
+        env:
+          COMMUNITY:  ${{ github.event.inputs.community }}
+          ENTERPRISE: ${{ github.event.inputs.enterprise }}
+        run: |
+          EDITIONS="["
+          [ "${COMMUNITY}"  = "true" ] && EDITIONS+='"", '
+          [ "${ENTERPRISE}" = "true" ] && EDITIONS+='"-ee", "-de", '
+          EDITIONS="${EDITIONS%, }]"
+
+          chmod +x .github/scripts/update-secure-rebuild-config.sh
+          .github/scripts/update-secure-rebuild-config.sh \
+            "${{ steps.src.outputs.source_tag }}" \
+            "${{ steps.rel.outputs.release_tag }}" \
+            "${{ github.event.inputs.release_number }}" \
+            "${EDITIONS}"
+
+      - name: Push branch and open PR in Gitea
+        env:
+          GITEA_TOKEN:    ${{ secrets.GITEA_TOKEN }}
+          GITEA_URL:      ${{ secrets.GITEA_URL }}    # https://gitea.example.com
+          GITEA_REPO:     ${{ secrets.GITEA_REPO }}   # org/Docker-DocumentServer
+          RELEASE_TAG:    ${{ steps.rel.outputs.release_tag }}
+          SOURCE_TAG:     ${{ steps.src.outputs.source_tag }}
+          RELEASE_NUMBER: ${{ github.event.inputs.release_number }}
+          BASE_BRANCH:    ${{ github.ref_name }}
+        run: |
+          set -eu
+
+          BRANCH="secure-rebuild-config/${RELEASE_TAG}"
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "${BRANCH}"
+          git add .github/secure-rebuild.json
+          git commit -m "chore: update secure-rebuild config for ${RELEASE_TAG}"
+
+          git push \
+            "https://x-token:${GITEA_TOKEN}@${GITEA_URL#https://}/${GITEA_REPO}.git" \
+            "${BRANCH}:refs/heads/${BRANCH}" \
+            --force
+
+          API_URL="${GITEA_URL}/api/v1/repos/${GITEA_REPO}/pulls"
+
+          PAYLOAD=$(jq -n \
+            --arg title "chore: update secure-rebuild config for ${RELEASE_TAG}" \
+            --arg head  "${BRANCH}" \
+            --arg base  "${BASE_BRANCH}" \
+            --arg body  "Auto-generated after release." \
+            '{title: $title, head: $head, base: $base, body: $body}')
+
+          RESPONSE_FILE="$(mktemp)"
+
+          HTTP_CODE=$(curl -sS -o "${RESPONSE_FILE}" -w "%{http_code}" \
+            -X POST "${API_URL}" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: token ${GITEA_TOKEN}" \
+            -d "${PAYLOAD}")
+
+          if [ "${HTTP_CODE}" -lt 200 ] || [ "${HTTP_CODE}" -ge 300 ]; then
+            echo "Failed to create PR. HTTP status: ${HTTP_CODE}" >&2
+            jq -r '.message // .errors // "No public error message returned"' "${RESPONSE_FILE}" >&2 || true
+            rm -f "${RESPONSE_FILE}"
+            exit 1
+          fi
+
+          PR_NUMBER=$(jq -r '.number // empty' "${RESPONSE_FILE}")
+          PR_URL=$(jq -r '.html_url // empty' "${RESPONSE_FILE}")
+
+          rm -f "${RESPONSE_FILE}"
+
+          echo "PR created: #${PR_NUMBER}"
+          [ -n "${PR_URL}" ] && echo "PR URL: ${PR_URL}"
+
+      # The same step for GITHUB.
+      # Uncomment if need to open PR in github repository.
+      - name: Open PR Github
+        if: ${{ false }}
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: "secure-rebuild-config/${{ steps.rel.outputs.release_tag }}"
+          base: ${{ github.ref_name }}
+          commit-message: "chore: update secure-rebuild config for ${{ steps.rel.outputs.release_tag }}"
+          title: "Update secure-rebuild config for ${{ steps.rel.outputs.release_tag }}"
+          body: |
+            Auto-generated after release of `${{ steps.rel.outputs.release_tag }}`
+            (source 4testing tag: `${{ steps.src.outputs.source_tag }}`,
+             release number: `${{ github.event.inputs.release_number }}`).
+
+            Please review and merge so next scheduled secure-rebuild picks up the new source.
+          delete-branch: true
+

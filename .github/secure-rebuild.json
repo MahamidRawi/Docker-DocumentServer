@@ -1,0 +1,16 @@
+{
+  "releases": {
+    "current": {
+      "source_tag": "9.4.1.15",
+      "release_tag": "9.4.1.1",
+      "short_tags": ["9.4.1", "9.4"],
+      "editions": ["-ee", "-de"]
+    },
+    "previous": {
+      "source_tag": "9.4.0.129",
+      "release_tag": "9.4.0.2",
+      "short_tags": ["9.4.0", "9.4"],
+      "editions": ["-ee", "-de"]
+    }
+  }
+}
