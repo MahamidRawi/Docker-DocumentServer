@@ -1,6 +1,9 @@
 name: Docker tests
 
 on:
+  push:
+      branches:
+        - feature/test-tls
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'
