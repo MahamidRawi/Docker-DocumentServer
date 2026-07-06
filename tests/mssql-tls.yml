@@ -15,8 +15,9 @@ services:
       - DB_NAME=${DB_NAME:-onlyoffice}
       - DB_USER=${DB_USER:-sa}
       - DB_PWD=${DB_PWD:-Password123!}
-      - TLS_MODE=${TLS_MODE:-require}
+      - TLS_MODE=${TLS_MODE:-verify-full}
       - TLS_CA_CERT=${TLS_CA_CERT:-/var/www/onlyoffice/Data/tls/ca.crt}
+      - SSL_CERT_FILE=/var/www/onlyoffice/Data/tls/ca.crt
     stdin_open: true
     restart: always
     ports:

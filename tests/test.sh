@@ -44,12 +44,15 @@ if [[ -n $tls_services ]]; then
     -subj "/C=US/ST=Denial/L=Springfield/O=Dis/CN=ONLYOFFICE Test CA" \
     -key ca.key \
     -out ca.crt
+  chmod 600 ca.key
+  chmod 644 ca.crt
 
   generate_server_cert() {
     local service=$1
     local common_name=$2
 
     openssl genrsa -out "${service}.key" 2048
+    chmod 644 "${service}.key"
     cat > "${service}.cnf" <<EOF
 [req]
 distinguished_name = dn
@@ -78,6 +81,7 @@ EOF
       -out "${service}.crt" \
       -extensions v3_req \
       -extfile "${service}.cnf"
+    chmod 644 "${service}.crt"
   }
 
   has_tls_service() {
@@ -88,7 +92,6 @@ EOF
     generate_server_cert "${service}" "onlyoffice-${service}"
   done
 
-  chmod 644 ca.crt *.crt *.key
   if has_tls_service postgresql; then
     cat > postgresql-init-tls.sh <<'EOF'
 cp /tls/postgresql.crt "${PGDATA}/server.crt"
